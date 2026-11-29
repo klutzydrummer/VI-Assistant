@@ -65,5 +65,16 @@ install anything globally. Run them from the repo root.
   worker installs sox itself.
 - **Missing tool?** Tell your parent agent or middle manager, who files a host-change request.
   Do not work around it.
-- **Sandbox guest image.** It has `cargo`, `rustc` and `python3` but no `nix`, `rustfmt`, `clippy` or
-  numpy. Run fmt, clippy and the Python suite at home until the host change lands.
+- **Sandbox guest image (interim recipe).** The guest has `cargo`, `rustc` and `python3` but no
+  numpy, `rustfmt` or `clippy` on PATH. Until the guest image gains cmake and libclang (host change
+  pending), use `nix-shell` with the guest's nixpkgs. This covers the Python tests and fmt/clippy of
+  crates that do not need llama.cpp:
+
+      export NIX_PATH=nixpkgs=$(jq -r '.flakes[]|select(.from.id=="nixpkgs")|.to.path' /etc/nix/registry.json)
+      export XDG_CACHE_HOME=/tmp/$USER-xdg   # use ~/.cache/<task> for anything long-lived
+      nice -n 19 nix-shell --extra-experimental-features 'nix-command flakes' \
+        -p 'python3.withPackages (p: [p.numpy p.scipy p.scikit-learn p.soundfile])' \
+        --run 'python3 jobs/run_tests.py'
+
+  `jobs/ci_shards.py` also needs this nix-shell python, not the system `python3`. Run suites that
+  take over 600 seconds detached, with a log under `~/.cache`.
