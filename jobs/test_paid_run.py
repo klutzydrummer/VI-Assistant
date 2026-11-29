@@ -2241,6 +2241,36 @@ class Resilience(Base):
         pr = load_paid_run()
         self.assertEqual(pr.CHECKPOINT_BYTES_CALCULATED, 7_351_032_336)
 
+    def test_paid_run_plan_final_copy_budget_8h(self):
+        """F2: the plan prints the end-of-run budget and, for the real stage file at 8 h, it keeps
+        at least 45 min for the final 7.38 GB copy (measured 27-41 min)."""
+        self.scenario([{}])
+        self.assertEqual(self.run_orch(plan=True, max_hours=8, cap=5), 0)
+        # the test repo has no stage file, so the line says so; the real file is checked below
+        self.assertIn("final copy      :", self.out)
+        pr = load_paid_run()
+        real = pr.stage_settings("characters/tali/omnivoice-ft.toml", str(JOBS.parent), "omnivoice_train")
+        b = pr.final_copy_budget(real, 8, cap=5.0, max_dph=0.60)
+        self.assertGreaterEqual(b["reserve_min"], 45)
+        self.assertGreaterEqual(b["upload_min"], 41)  # the slowest measured full copy
+        self.assertGreaterEqual(b["margin_min"], 0)
+        self.assertAlmostEqual(b["train_deadline_min"], 8 * 60 - b["reserve_min"])
+        self.assertTrue(b["ok"])
+        line = pr.final_copy_budget_line(real, 8, cap=5.0, max_dph=0.60)
+        for word in ("rental 8.00 h", "training deadline 7.00 h", "upload allowance 45 min",
+                     "remaining margin 15 min"):
+            self.assertIn(word, line)
+
+    def test_final_copy_budget_too_small_is_flagged(self):
+        pr = load_paid_run()
+        bad = pr.final_copy_budget({"max_upload_minutes": 30, "final_copy_reserve_minutes": 30}, 8)
+        self.assertFalse(bad["ok"])
+        # a dollar cap that ends the rental early shortens the whole budget
+        short = pr.final_copy_budget({"max_upload_minutes": 45, "final_copy_reserve_minutes": 60},
+                                     8, cap=2.4, max_dph=0.6)
+        self.assertAlmostEqual(short["rental_min"], 240)
+        self.assertIn("TOO SMALL", pr.final_copy_budget_line({"max_upload_minutes": 30}, 8))
+
     def test_realpath_cache_key_includes_pins(self):
         pr = load_paid_run()
         base = pr.realpath_code_hash(tmp_repo_for_hash(self.tmp / "r1"), None, self.tmp / "r1")

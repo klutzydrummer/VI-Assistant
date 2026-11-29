@@ -864,16 +864,17 @@ vram_peak_gate() {
 }
 
 # eta_check STEP ELAPSED_S: F-TRN-5. From step 100 on, extrapolate the time the remaining steps
-# need at the pace so far. Over hours_left - 0.5 h (VI_HOURS_LEFT is the budget left when train
+# need at the pace so far. Over hours_left - the final-copy reserve (VI_FINAL_COPY_MINUTES, 60 min:
+# the last 7.38 GB copy measured 27-41 min; F2) (VI_HOURS_LEFT is the budget left when train
 # started, 8 if unset), warn once and push now so a stop at the cap loses as little as possible.
 # It only warns: the step count never changes.
 eta_check() {
   local step=$1 elapsed=$2 total=${VI_TRAIN_STEPS:-5000} left_h out
   [ "$step" -ge "${VI_ETA_MIN_STEP:-100}" ] || return 0
   [ ! -e "$work/eta.warned" ] || return 0
-  out=$(awk -v st="$step" -v el="$elapsed" -v tot="$total" -v hl="${VI_HOURS_LEFT:-8}" 'BEGIN {
+  out=$(awk -v st="$step" -v el="$elapsed" -v tot="$total" -v hl="${VI_HOURS_LEFT:-8}" -v rs="${VI_FINAL_COPY_MINUTES:-60}" 'BEGIN {
     proj = (tot - st) * el / st / 3600; left = hl - el / 3600
-    if (proj > left - 0.5) printf "%.1f %.1f", proj, left }')
+    if (proj > left - rs / 60) printf "%.1f %.1f", proj, left }')
   [ -n "$out" ] || return 0
   : >"$work/eta.warned"
   echo "voicetune-fresh: projected ${out%% *} h > ${out##* } h left" >&2

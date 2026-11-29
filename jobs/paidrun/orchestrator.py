@@ -26,7 +26,7 @@ from paidrun.signals import ACK_RE, FATAL_RE, parse_progress, parse_progress_end
 from paidrun.config import (
     CKPT_EVERY, DEBUG_MAX_RENTALS, DISK_CEILING_PER_GB_MONTH, DISK_OVERHEAD_GB, EU_COUNTRIES,
     EXPECTED_STEPS, HOURS_PER_MONTH, LISTENING_STEPS, config_max_dph, debug_worst_case, disk_check,
-    countries_line, datacenter_line, disk_cost_line, push_hours_line, set_search_value,
+    countries_line, datacenter_line, disk_cost_line, final_copy_budget_line, push_hours_line, set_search_value,
     set_toml_values, stage_settings,
 )
 from paidrun.hf import base_model_revision, hf_offline_check, hf_revision_gate
@@ -640,6 +640,9 @@ f"worst case      : ${total:.2f} total = {gpu_why}"
             "the check offline",
             hf_code_line,
             push_hours_line(stage_settings(a.stages, a.repo, "omnivoice_train")),
+            *([] if getattr(a, "debug_pass", False) else [final_copy_budget_line(
+                stage_settings(a.stages, a.repo, "omnivoice_train"), a.max_hours, a.cap,
+                config_max_dph(self.base_config_text()))]),
             f"countries       : {countries}",
             f"stage file      : {a.stages}",
             f"state file      : {self.path}",
