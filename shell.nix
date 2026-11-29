@@ -14,6 +14,8 @@ pkgs.mkShell {
   # bindgenHook sets LIBCLANG_PATH and the libc include flags for bindgen.
   nativeBuildInputs = [ pkgs.rustPlatform.bindgenHook ];
   packages = with pkgs; [
+    # bashInteractive: mkShell's default bash lacks the compgen builtin that jobs/*.sh use.
+    bashInteractive
     cargo rustc rustfmt clippy
     cmake pkg-config openssl gnumake
     (python3.withPackages (p: [ p.numpy p.scipy p.scikit-learn p.soundfile ]))
