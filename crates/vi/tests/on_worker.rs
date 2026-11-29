@@ -1535,6 +1535,18 @@ fn omnivoice_train_cmd(
 /// and records the exit. The home supervisor's relaunch is a later task.
 #[test]
 fn trainer_survives_vf_kill() {
+    vf_kill_survival(false);
+}
+
+/// Same, but the script starts with HUP ignored, as under `nohup` or a parent's
+/// `trap '' HUP`. Bash cannot trap an inherited ignore, so the script must reset
+/// it itself; this is what made the test fail in a backgrounded full run.
+#[test]
+fn trainer_survives_vf_kill_when_hup_was_ignored_on_entry() {
+    vf_kill_survival(true);
+}
+
+fn vf_kill_survival(ignore_hup: bool) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let vf = jobs_file("voicetune-fresh.sh");
@@ -1548,10 +1560,21 @@ fn trainer_survives_vf_kill() {
     // launcher is the long-running trainer, the rest pass the VRAM gate.
     let (stubs, py) = omnivoice_train_stubs(dir.path(), 30);
 
-    let mut child = omnivoice_train_cmd(&vf, &stubs, &py, &out_dir, &data, &home)
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    let mut cmd = omnivoice_train_cmd(&vf, &stubs, &py, &out_dir, &data, &home);
+    if ignore_hup {
+        let mut wrapped = Command::new("bash");
+        wrapped
+            .args(["-c", "trap '' HUP; exec \"$@\"", "_", "bash"])
+            .arg(&vf)
+            .arg("train");
+        for (k, v) in cmd.get_envs() {
+            if let Some(v) = v {
+                wrapped.env(k, v);
+            }
+        }
+        cmd = wrapped;
+    }
+    let mut child = cmd.process_group(0).spawn().unwrap();
     let trainer = {
         let mut pid = 0;
         wait_until("voicetune-fresh.sh never started the trainer", 30, || {

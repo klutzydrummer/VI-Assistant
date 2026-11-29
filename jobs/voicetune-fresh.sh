@@ -55,6 +55,18 @@
 # default) — the hub's established lines, the same every checkpoint.
 set -euo pipefail
 
+# Bash cannot trap a signal that was already ignored when it started (nohup, or a parent that ran
+# `trap '' HUP`; the ignore is inherited). Then the HUP/TERM trap in train is dead code: a
+# session HUP is swallowed and this supervisor never exits with 143. Re-run once with HUP back at
+# its default so the trap works. VI_HUP_RESET stops a second re-exec.
+if [ -z "${VI_HUP_RESET:-}" ]; then
+  ign=$(awk '/^SigIgn:/ {print $2}' /proc/$$/status 2>/dev/null || true)
+  if [ -n "$ign" ] && [ $((0x$ign & 1)) -ne 0 ]; then
+    export VI_HUP_RESET=1
+    exec env --default-signal=HUP bash "$0" "$@"
+  fi
+fi
+
 jobs_dir=$(cd "$(dirname "$0")" && pwd)
 MODE=${1:-}
 
