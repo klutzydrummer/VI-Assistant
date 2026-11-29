@@ -898,7 +898,7 @@ PrintMotd no
         self.assertEqual(result.returncode, 2)
 
 
-STUB_SSH = r'''#!/bin/bash
+STUB_SSH = r'''#!/usr/bin/env bash
 set -u
 # A tunnel invocation (-N): listen on the requested remote loopback port and
 # forward it to the home receiver port, the way ssh -R would on the worker.
@@ -1185,7 +1185,7 @@ class HomeSupervisorTest(unittest.TestCase):
             if accept else "exit 1"
         )
         script = self.root / "vi"
-        script.write_text(f'''#!/bin/bash
+        script.write_text(f'''#!/usr/bin/env bash
 case "$1 $2" in
   "cloud hostkey")
     echo hostkey >> {shlex.quote(str(self.rotations_log))}
@@ -1347,7 +1347,7 @@ esac
         """A VI_GONE_CHECK_CMD that logs each call and exits answer_rc (0 = Vast says gone)."""
         calls = self.root / "gone-calls"
         script = self.root / "gone-check.sh"
-        script.write_text(f"#!/bin/bash\necho call >> {shlex.quote(str(calls))}\n"
+        script.write_text(f"#!/usr/bin/env bash\necho call >> {shlex.quote(str(calls))}\n"
                           f"echo 'vast-check: stub answer {answer_rc}'\nexit {answer_rc}\n")
         script.chmod(0o755)
         return calls, f"bash {shlex.quote(str(script))}"

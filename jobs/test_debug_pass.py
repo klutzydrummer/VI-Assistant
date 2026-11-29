@@ -1019,7 +1019,7 @@ class DriverScript(unittest.TestCase):
         """A venv python whose `-m accelerate.commands.launch ... train_ft.py` runs trainer_body."""
         self.state.mkdir(parents=True, exist_ok=True)
         py = self.tmp / "fakepy"
-        py.write_text("#!/bin/bash\ncase \"$*\" in *train_ft.py*) " + trainer_body
+        py.write_text("#!/usr/bin/env bash\ncase \"$*\" in *train_ft.py*) " + trainer_body
                       + " ;; esac\nexit 0\n")
         py.chmod(0o755)
         (self.state / "py").write_text(f"{py}\n")
@@ -1239,7 +1239,7 @@ class DriverScript(unittest.TestCase):
         (ck / "SHA256SUMS").write_text("")
         seen = self.tmp / "seen"
         stub = self.jobs / "worker-return.sh"
-        stub.write_text(f"""#!/bin/bash
+        stub.write_text(f"""#!/usr/bin/env bash
 # stands in for the real push: records what the poller would see while it runs
 pid=$(cat {self.work}/push.pid 2>/dev/null)
 if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "pid-alive" >> {seen}; fi

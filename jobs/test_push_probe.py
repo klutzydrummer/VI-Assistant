@@ -21,7 +21,7 @@ RETURN = JOBS / "worker-return.sh"
 
 # The fake curl answers like curl's -w '%{http_code} %{size_...} %{time_total}'. FAKE_CURL picks
 # how: ok, fail (cannot connect, exit 7), slow (honours --max-time, exit 28) or hang (ignores it).
-FAKE_CURL = r'''#!/bin/bash
+FAKE_CURL = r'''#!/usr/bin/env bash
 mode=${FAKE_CURL:-ok}
 echo "$*" >> "$FAKE_CURL_LOG"
 max=
@@ -202,7 +202,7 @@ class PushProbeTest(unittest.TestCase):
         # A push slower than its limit: rsync is throttled so 4 MiB cannot finish in the 10 s leg.
         bin_dir = Path(self.env["PATH"].split(":")[0])
         real = shutil.which("rsync")
-        (bin_dir / "rsync").write_text(f'#!/bin/bash\nexec {real} --bwlimit=100 "$@"\n')
+        (bin_dir / "rsync").write_text(f'#!/usr/bin/env bash\nexec {real} --bwlimit=100 "$@"\n')
         (bin_dir / "rsync").chmod(0o755)
         doc, err, elapsed = self.probe(VI_PUSH_PROBE_LEG_SECONDS="10", VI_PUSH_PROBE_SECONDS="40")
         a = doc["legs"]["a"]

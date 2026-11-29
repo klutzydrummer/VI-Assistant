@@ -210,7 +210,7 @@ class DebugPass(tdp.DebugBase):
         self.assertIn("no second rental", self.summary()["note"])
 
 
-FAKE_VI = '#!/bin/bash\n# fake `vi cloud ssh SCRIPT`: runs SCRIPT locally\nshift 2\nexec bash -c "$1"\n'
+FAKE_VI = '#!/usr/bin/env bash\n# fake `vi cloud ssh SCRIPT`: runs SCRIPT locally\nshift 2\nexec bash -c "$1"\n'
 
 
 class HostQualShell(unittest.TestCase):

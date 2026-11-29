@@ -375,7 +375,7 @@ class Injection(unittest.TestCase):
         h = self.harness(TTSTEST_SPEED_URLS=srv.url, TTSTEST_MIN_MBPS="5", TTSTEST_SPEED_SECONDS="2",
                          TTSTEST_SPEED_MB="20", TTSTEST_STUB_SLOWSETUP="30")
         fake = h.tmp / "fakevi"
-        fake.write_text(f"#!/bin/bash\necho \"$@\" >> {h.tmp}/vi.calls\nexit 0\n")
+        fake.write_text(f"#!/usr/bin/env bash\necho \"$@\" >> {h.tmp}/vi.calls\nexit 0\n")
         fake.chmod(0o755)
         h.env.update(VI_BIN=str(fake), TTSTEST_STAGE="ttstest")  # the harness stage is named ttstest; the real one is tts
         t0 = time.time()

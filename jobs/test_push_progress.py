@@ -53,7 +53,7 @@ class GoneCheck(unittest.TestCase):
     def vastai(self, show_rc, show_out, logs_rc=0, logs_out=""):
         calls = self.root / "calls"
         stub = self.root / "vastai"
-        stub.write_text(f"""#!/bin/bash
+        stub.write_text(f"""#!/usr/bin/env bash
 echo "$*" >> {calls}
 case "$1" in
   show) printf '%s' '{show_out}'; exit {show_rc} ;;

@@ -524,7 +524,7 @@ class RunOrReleaseTest(unittest.TestCase):
             other.mkdir()
             (t / "state" / "unverified" / "voicetune-xyz").write_text(str(other) + "\n")
             fake = t / "vi"
-            fake.write_text(f"#!/bin/bash\necho \"$@\" >> {t}/vi.calls\nexit {down_rc}\n")
+            fake.write_text(f"#!/usr/bin/env bash\necho \"$@\" >> {t}/vi.calls\nexit {down_rc}\n")
             fake.chmod(0o755)
             env = dict(os.environ, VI_BIN=str(fake), VI_STATE_DIR=str(t / "state"))
             r = subprocess.run(["bash", str(self.SCRIPT), "bash", "-c", f"exit {job_rc}"], env=env,
