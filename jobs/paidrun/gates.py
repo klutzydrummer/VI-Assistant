@@ -122,10 +122,14 @@ def ids_check(stages, repo):
     folder, why = data_folder(stages, repo)
     if folder is None:
         return True, [f"clip ids        : not checked ({why})"]
-    ok, problems, summary = load_bundle_ids().check_ids(folder)
-    if ok:
-        return True, [f"clip ids        : OK, {summary} (no '.', unique, labels cover tokens)"]
-    return False, [f"clip ids        : FAIL in {folder}"] + [f"                  - {p}" for p in problems]
+    mod = load_bundle_ids()
+    ok, problems, summary = mod.check_ids(folder)
+    rows_ok, row_problems = mod.check_rows(folder)  # empty/missing/<0.1 s audio or empty text
+    if ok and rows_ok:
+        return True, [f"clip ids        : OK, {summary} (no '.', unique, labels cover tokens; "
+                      "audio present and not empty, text not empty)"]
+    return False, ([f"clip ids        : FAIL in {folder}"]
+                   + [f"                  - {p}" for p in problems + row_problems])
 
 
 REALPATH_REQ = REPO / "jobs" / "requirements-omnivoice-home-cpu.txt"

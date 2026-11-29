@@ -30,7 +30,8 @@ Exit codes:
   9 THE WORKER COULD NOT BE RELEASED: check `vi cloud status` now
  10 no offer or budget left to try (cap, hours, or offers exhausted)
   11 home or the rented disk is too small (checked before renting)
-  12 a clip id in the data folder would break WebDataset (checked before renting)
+  12 a clip id in the data folder would break WebDataset, or a train/dev row has empty, missing
+     or under-0.1 s audio or empty text (checked before renting)
   13 the home real-path check did not pass (checked before renting)
   14 the pinned base-model revision is gone or changed on Hugging Face (checked before renting)
  15 the home Vast-limits rehearsal has no valid pass record for this HEAD (checked before

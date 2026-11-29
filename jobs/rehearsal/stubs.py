@@ -50,6 +50,7 @@ import tarfile
 import time
 import wave
 import zipfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 STUB_VERSION = "0.0.0+rehearsal"
@@ -255,16 +256,42 @@ def stub_replay(script: str, argv: List[str]) -> int:
     if not os.path.isdir(a.voices):
         raise SystemExit(f"stub replay: no voices folder {a.voices}")
     texts = [json.loads(l)["text"] for l in open(a.texts) if l.strip()]
-    os.makedirs(os.path.join(a.out_dir, "wav"), exist_ok=True)
-    rows = []
-    for i, text in enumerate(texts):
-        wav = os.path.join(a.out_dir, "wav", f"replay-{i:04d}.wav")
-        write_tone(wav, 330 + 20 * i)
-        rows.append({"id": f"replay-{i:04d}", "audio_path": wav, "text": text,
-                     "language_id": "en", "replay": True})
-    with open(os.path.join(a.out_dir, "replay_public.jsonl"), "w") as f:
-        f.writelines(json.dumps(r) + "\n" for r in rows)
-    _log(f"replay set: {len(rows)} synthetic rows on device {a.device}")
+    # Run the REAL generate() with a fake synth (no torch needed). Pass 1: line 1 comes back as
+    # an empty wav (the r9 replay-0264 failure). It must count as failed, leave no wav and no row,
+    # and trip the 1 % guard. Pass 2 (a resume) must regenerate only that line.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("replay_public_real", script)
+    rp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rp)
+    voices = sorted(Path(a.voices).glob("*.wav"))
+    calls: List[int] = []
+
+    def synth(empty_line):
+        def f(text, ref):
+            i = texts.index(text)
+            calls.append(i)
+            return ([] if i == empty_line else [0.3 * math.sin(i + 0.01 * k) for k in range(2400)]), 24000
+        return f
+
+    empty_line = 1 if len(texts) > 1 else 0
+    try:
+        rp.generate(a.out_dir, texts, voices, synth=synth(empty_line), device=a.device,
+                    base_model=a.base_model)
+        raise SystemExit("stub replay: an empty synth result did not trip the replay guard")
+    except SystemExit as e:
+        if "failed" not in str(e):
+            raise
+    bad_wav = Path(a.out_dir) / "replay-wavs" / f"replay-{empty_line:04d}.wav"
+    if bad_wav.exists():
+        raise SystemExit("stub replay: an empty result was written as a wav")
+    calls.clear()
+    manifest = rp.generate(a.out_dir, texts, voices, synth=synth(None), device=a.device,
+                           base_model=a.base_model)
+    if calls != [empty_line]:
+        raise SystemExit(f"stub replay: resume regenerated lines {calls}, wanted [{empty_line}]")
+    rows = [json.loads(l) for l in open(manifest) if l.strip()]
+    _log(f"replay set: {len(rows)} synthetic rows on device {a.device} "
+         f"(line {empty_line} came back empty once and was regenerated on resume)")
     return 0
 
 

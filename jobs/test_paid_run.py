@@ -1537,7 +1537,15 @@ class IdsAndMarkers(Base):
         out = base / "abc123" / "out"
         out.mkdir(parents=True)
         (base / "current").write_text("abc123")
-        rows = lambda ids: "".join(json.dumps({"id": i}) + "\n" for i in ids)  # noqa: E731
+        import wave
+        wav = out / "ok.wav"
+        with wave.open(str(wav), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\x01\x00" * 3200)  # 0.2 s
+        rows = lambda ids: "".join(json.dumps({"id": i, "audio_path": "ok.wav", "text": "hi"})  # noqa: E731
+                                   + "\n" for i in ids)
         (out / "train_manifest.jsonl").write_text(rows(train_ids))
         (out / "dev_manifest.jsonl").write_text(rows(dev_ids))
         (out / "style_manifest.jsonl").write_text(rows(dev_ids))
@@ -1556,6 +1564,37 @@ class IdsAndMarkers(Base):
         self.assertIn("Nothing was rented", self.out)
         self.assertEqual(self.calls(), [])
         self.assertFalse((self.tmp / "paid").exists())
+
+    def test_empty_audio_or_text_rows_block_renting_and_plan(self):
+        import wave
+        self.scenario([{}])
+        self.env["HOME"] = str(self.tmp)
+        st = self.stages_with_data(["a1", "a2", "a3", "a4", "a5"], ["d1"])
+        out = self.tmp / "corpus" / "stages" / "omnivoice_data" / "abc123" / "out"
+        with wave.open(str(out / "empty.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+        with wave.open(str(out / "short.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\x01\x00" * 800)  # 0.05 s
+        bad = [("a1", "empty.wav", "x"), ("a2", "short.wav", "x"), ("a3", "gone.wav", "x"),
+               ("a4", "ok.wav", "  ")]
+        rows = [json.dumps({"id": i, "audio_path": a, "text": t}) for i, a, t in bad]
+        rows.append(json.dumps({"id": "a5", "audio_path": "ok.wav", "text": "fine"}))
+        (out / "train_manifest.jsonl").write_text("\n".join(rows) + "\n")
+        self.assertEqual(self.run_orch(stages=st, plan=True), 12, self.out)
+        self.assertIn("clip ids        : FAIL", self.out)
+        self.assertIn("4 train row(s) unusable", self.out)
+        for i, why in (("a1", "0 samples"), ("a2", "under 0.1s"), ("a3", "audio missing"),
+                       ("a4", "empty text")):
+            self.assertIn(f"{i} (", self.out)
+            self.assertIn(why, self.out)
+        self.assertNotIn("a5 (", self.out)
+        self.assertEqual(self.run_orch(stages=st), 12, self.out)
+        self.assertEqual(self.calls(), [])
 
     def test_clean_ids_pass(self):
         self.scenario([dict(spent=0.1, hours=1.0)])

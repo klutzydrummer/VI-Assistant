@@ -9,13 +9,16 @@ check needs no webdataset install, and runs on the real manifests before anythin
 """
 
 import json
+import os
 import re
+import struct
 import tarfile
 from pathlib import Path
 
 # webdataset 1.0.2 tariterators.base_plus_ext
 _BASE_PLUS_EXT = re.compile(r"^((?:.*/|)[^.]+)[.]([^/]*)$")
 MANIFESTS = ("train", "dev", "style")
+MIN_AUDIO_SECONDS = 0.1  # technical floor: below this the tokeniser has nothing to encode
 
 
 def webdataset_key(member_name):
@@ -96,3 +99,79 @@ def _check_shards(folder):
                 problems.append(f"{tar_path.name}: {len(missing)} sample key(s) have no label "
                                 f"(first: {', '.join(repr(k) for k in missing[:3])})")
     return problems
+
+
+def wav_seconds(path):
+    """Duration in seconds from the RIFF header alone (any PCM/float width; no audio is read).
+    Raises ValueError for a file that is not a readable WAV."""
+    with open(path, "rb") as f:
+        head = f.read(12)
+        if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            raise ValueError("not a RIFF/WAVE file")
+        rate = frame_bytes = None
+        while True:
+            hdr = f.read(8)
+            if len(hdr) < 8:
+                raise ValueError("no data chunk")
+            tag, size = hdr[:4], struct.unpack("<I", hdr[4:])[0]
+            if tag == b"fmt ":
+                fmt = f.read(size + (size & 1))
+                if len(fmt) < 16:
+                    raise ValueError("short fmt chunk")
+                ch, rate, _, _, bits = struct.unpack("<HIIHH", fmt[2:16])
+                frame_bytes = ch * ((bits + 7) // 8)
+            elif tag == b"data":
+                if not rate or not frame_bytes:
+                    raise ValueError("data chunk before fmt chunk")
+                # a streamed header may carry 0 or 0xFFFFFFFF; trust the real file size then
+                left = os.fstat(f.fileno()).st_size - f.tell()
+                size = left if size in (0, 0xFFFFFFFF) else min(size, left)
+                return size / frame_bytes / rate
+            else:
+                f.seek(size + (size & 1), 1)
+
+
+def check_rows(folder, min_seconds=MIN_AUDIO_SECONDS):
+    """(ok, problems): train/dev manifest rows that are technically unusable: audio missing,
+    unreadable, empty or shorter than `min_seconds`, or empty text. Reads only id, audio_path (or
+    audio; relative to the folder) and text, never any label. Row ids are listed in full."""
+    folder = Path(folder)
+    problems = []
+    for name in ("train", "dev"):
+        path = folder / f"{name}_manifest.jsonl"
+        if not path.is_file():
+            continue  # check_ids already reports a missing manifest
+        bad = {}
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                row = json.loads(ln)
+                rid = row["id"]
+            except (ValueError, KeyError, TypeError):
+                continue  # check_ids reports unreadable ids
+            why = []
+            if not str(row.get("text") or "").strip():
+                why.append("empty text")
+            audio = row.get("audio_path") or row.get("audio")
+            if not isinstance(audio, str) or not audio.strip():
+                why.append("no audio path")
+            else:
+                ap = Path(audio) if os.path.isabs(audio) else folder / audio
+                if not ap.is_file():
+                    why.append("audio missing")
+                else:
+                    try:
+                        sec = wav_seconds(ap)
+                        if sec <= 0:
+                            why.append("audio has 0 samples")
+                        elif sec < min_seconds:
+                            why.append(f"audio {sec:.3f}s is under {min_seconds}s")
+                    except (OSError, ValueError) as e:
+                        why.append(f"audio unreadable ({e})")
+            if why:
+                bad[rid] = "; ".join(why)
+        if bad:
+            problems.append(f"{len(bad)} {name} row(s) unusable: "
+                            + ", ".join(f"{i} ({w})" for i, w in bad.items()))
+    return not problems, problems

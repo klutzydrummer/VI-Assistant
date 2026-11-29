@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -119,11 +120,41 @@ def load_omnivoice(base_model, device):
     return synth
 
 
+MIN_AUDIO_SECONDS = 0.1  # technical floor only; a shorter clip has nothing for the tokeniser
+
+
+def unusable_reason(samples, sr):
+    """Why a generated clip is technically unusable (None when fine): no samples, shorter than
+    MIN_AUDIO_SECONDS, non-finite, or all zero. Never looks at text or any mood label."""
+    n = len(samples)
+    if n == 0:
+        return "empty audio (0 samples)"
+    if n < MIN_AUDIO_SECONDS * sr:
+        return f"too short ({n / sr:.3f}s, minimum {MIN_AUDIO_SECONDS}s)"
+    if not all(math.isfinite(v) for v in samples):
+        return "non-finite samples"
+    if not any(samples):
+        return "all-zero audio"
+    return None
+
+
+def _existing_wav_ok(path):
+    """A WAV left by an earlier run is reused only when it passes the same technical check."""
+    if not (path.is_file() and path.stat().st_size > 0):
+        return False
+    try:
+        samples, sr = wavio.read_wav(path)
+    except (ValueError, OSError):
+        return False
+    return unusable_reason(samples, sr) is None
+
+
 def generate(out_dir, lines, voices, synth=None, device="cuda",
              base_model=DEFAULT_BASE_MODEL, voice=None):
     """Speak every line in a reference voice and write the wavs + replay manifest.
 
-    Lines with an existing non-empty WAV are skipped (resume); the manifest is rewritten in
+    Lines with an existing usable WAV are skipped (resume; an empty or near-empty one is
+    regenerated); the manifest is rewritten in
     full at the end, rows in line order. Returns the manifest Path.
     """
     out_dir = Path(out_dir)
@@ -134,7 +165,7 @@ def generate(out_dir, lines, voices, synth=None, device="cuda",
     n_generated = 0
     for n, text in enumerate(lines):
         wav_path = wav_dir / f"replay-{n:04d}.wav"
-        if not (wav_path.is_file() and wav_path.stat().st_size > 0):
+        if not _existing_wav_ok(wav_path):
             if synth is None:
                 t0 = time.time()
                 synth = load_omnivoice(base_model, device)
@@ -143,6 +174,13 @@ def generate(out_dir, lines, voices, synth=None, device="cuda",
             t1 = time.time()
             try:
                 samples, sr = synth(text, ref)
+                bad = unusable_reason(samples, sr)
+                if bad:
+                    # No wav is written; a resume regenerates exactly this line.
+                    wav_path.unlink(missing_ok=True)
+                    failed.append(n)
+                    print(f"replay-{n:04d} failed: {bad}", file=sys.stderr)
+                    continue
                 wavio.write_wav(wav_path, samples, sr)
             except Exception as e:  # noqa: BLE001 - counted below; the guard decides, not this line
                 failed.append(n)

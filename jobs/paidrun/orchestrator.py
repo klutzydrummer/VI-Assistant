@@ -777,8 +777,8 @@ f"worst case      : ${total:.2f} total = {gpu_why}"
                   flush=True)
             return EXIT["disk"]
         if not self.ids_ok:
-            print(f"paid-run: STOPPED (exit {EXIT['ids']}): the clip ids in the data folder would "
-                  "break WebDataset on the worker (see the `clip ids` lines above), so the run "
+            print(f"paid-run: STOPPED (exit {EXIT['ids']}): the clip ids or rows in the data folder would "
+                  "break WebDataset or the tokeniser on the worker (see the `clip ids` lines above), so the run "
                   "would fail after the worker was rented. Rebuild the omnivoice_data stage with "
                   "the current jobs/omnivoice_data.py first. Nothing was rented.",
                   file=sys.stderr, flush=True)

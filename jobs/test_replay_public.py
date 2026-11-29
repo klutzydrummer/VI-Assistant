@@ -61,7 +61,7 @@ def _stub(calls):
 
     def synth(text, ref_wav):
         calls.append((text, str(ref_wav)))
-        return wavio.sine(0.02, 24000, 300.0), 24000
+        return wavio.sine(0.15, 24000, 300.0), 24000
 
     return synth
 
@@ -75,7 +75,7 @@ def _precreate_wavs(out: Path, *ns):
     wav_dir = out / "replay-wavs"
     wav_dir.mkdir(parents=True, exist_ok=True)
     for n in ns:
-        wavio.write_wav(wav_dir / f"replay-{n:04d}.wav", wavio.sine(0.02, 24000, 300.0), 24000)
+        wavio.write_wav(wav_dir / f"replay-{n:04d}.wav", wavio.sine(0.15, 24000, 300.0), 24000)
     return wav_dir
 
 
@@ -174,7 +174,7 @@ class ReplayPublicTest(unittest.TestCase):
                                sorted(voices_dir.glob("*.wav")), synth=_stub(calls))
         pool = self.tmp_path / "pool"
         pool.mkdir()
-        wavio.write_wav(pool / "main.wav", wavio.sine(0.02, 24000, 300.0), 24000)
+        wavio.write_wav(pool / "main.wav", wavio.sine(0.15, 24000, 300.0), 24000)
         texts_p = pool / "texts.jsonl"
         texts_p.write_text(json.dumps({"id": "main", "text": "A main line."}) + "\n", encoding="utf-8")
         out = self.tmp_path / "built.jsonl"
@@ -197,7 +197,7 @@ class ReplayPublicTest(unittest.TestCase):
         def flaky(text, ref):
             if int(text.split()[-1].rstrip(".")) in bad:
                 raise RuntimeError("synth blew up")
-            return wavio.sine(0.02, 24000, 300.0), 24000
+            return wavio.sine(0.15, 24000, 300.0), 24000
 
         with self.assertRaises(SystemExit) as cm:  # 5 of 300 is 1.67 %, over the 1 % limit
             RP.generate(self.tmp_path / "out", texts, voices, synth=flaky)
@@ -207,6 +207,42 @@ class ReplayPublicTest(unittest.TestCase):
         bad.update({1, 2, 3})
         manifest = RP.generate(self.tmp_path / "out2", texts, voices, synth=flaky)
         self.assertEqual(len(_read_jsonl(manifest)), 297)
+
+    def test_empty_or_unusable_synth_counts_as_failed_and_resume_regenerates(self):
+        texts = [f"Line number {i}." for i in range(300)]
+        voices_dir = self.tmp_path / "voices"
+        _write_voices(voices_dir, 2)
+        voices = sorted(voices_dir.glob("*.wav"))
+        out = self.tmp_path / "out"
+        good = wavio.sine(0.15, 24000, 300.0)
+        results = {
+            5: [], 6: wavio.sine(0.05, 24000, 300.0), 7: [0.0] * 4800,
+            8: [float("nan")] * 4800,
+        }
+        calls = []
+
+        def synth(text, ref):
+            n = int(text.split()[-1].rstrip("."))
+            calls.append(n)
+            return results.get(n, good), 24000
+
+        with self.assertRaises(SystemExit) as cm:  # 4 of 300 > 1 %
+            RP.generate(out, texts, voices, synth=synth)
+        self.assertIn("4 of 300 requested lines failed", str(cm.exception))
+        for n in results:
+            self.assertFalse((out / "replay-wavs" / f"replay-{n:04d}.wav").exists())
+        rows = _read_jsonl(out / "replay_public.jsonl")
+        self.assertEqual(len(rows), 296)
+        self.assertFalse({f"replay-{n:04d}" for n in results} & {r["id"] for r in rows})
+        # resume: an old 0-sample wav on disk is also regenerated, and only failed lines are
+        wavio.write_wav(out / "replay-wavs" / "replay-0010.wav", [], 24000)
+        results.clear()
+        calls.clear()
+        manifest = RP.generate(out, texts, voices, synth=synth)
+        self.assertEqual(sorted(calls), [5, 6, 7, 8, 10])
+        self.assertEqual(len(_read_jsonl(manifest)), 300)
+        for r in _read_jsonl(manifest):
+            self.assertGreater(len(wavio.read_wav(r["audio_path"])[0]), 0)
 
 
 if __name__ == "__main__":
