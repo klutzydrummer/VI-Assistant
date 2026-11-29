@@ -133,7 +133,7 @@ from paidrun.config import (
     set_search_value, search_value, config_boot_minutes, gate_default_gb, config_disk_gb,
     disk_check, DISK_CEILING_PER_GB_MONTH, HOURS_PER_MONTH, disk_cost_line, debug_worst_case,
     config_max_dph, stage_settings, CHECKPOINT_BYTES_CALCULATED, WEIGHTS_BYTES_CALCULATED,
-    push_hours_line, DEBUG_STAGE,
+    push_hours_line, final_copy_budget, final_copy_budget_line, DEBUG_STAGE,
 )
 from paidrun import hf
 from paidrun.hf import (

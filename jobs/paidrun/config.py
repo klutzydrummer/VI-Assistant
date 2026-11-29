@@ -276,4 +276,41 @@ def push_hours_line(settings, bytes_full=CHECKPOINT_BYTES_CALCULATED,
             f"floors {'2.0 GB weights + 4.0 GB optimizer'})")
 
 
+FINAL_COPY_MIN_MINUTES = 45  # the final 7.38 GB copy measured 27-41 min (task20 findings Q2)
+
+
+def final_copy_budget(settings, max_hours, cap=None, max_dph=None):
+    """F2: the end-of-run time budget as numbers. The rental ends at the earliest of max_hours and
+    cap / max_dph (validity.py effective_cap_seconds; the dead-man timer and the stage timeout use
+    the same hours). Training must finish by that minus final_copy_reserve_minutes; the final copy
+    gets max_upload_minutes of it; the rest is margin for the home verify and teardown.
+    Returns a dict (minutes) or None when the stage settings cannot be read."""
+    if settings is None:
+        return None
+    hours = float(max_hours)
+    if cap is not None and max_dph:
+        hours = min(hours, cap / max_dph)
+    reserve = float(settings.get("final_copy_reserve_minutes", 0))
+    upload = float(settings.get("max_upload_minutes", 30))
+    total = hours * 60
+    return dict(rental_min=total, reserve_min=reserve, upload_min=upload,
+                train_deadline_min=total - reserve, margin_min=reserve - upload,
+                ok=reserve >= FINAL_COPY_MIN_MINUTES and reserve >= upload)
+
+
+def final_copy_budget_line(settings, max_hours, cap=None, max_dph=None):
+    b = final_copy_budget(settings, max_hours, cap, max_dph)
+    if b is None:
+        return "final copy      : stage settings unreadable, budget not shown"
+    return (f"final copy      : rental {b['rental_min'] / 60:.2f} h (min of max hours and "
+            f"cap / max_dph); training deadline {b['train_deadline_min'] / 60:.2f} h "
+            f"(rental - {b['reserve_min']:g} min reserve); upload allowance "
+            f"{b['upload_min']:g} min for the last full checkpoint (measured 27-41 min); "
+            f"remaining margin {b['margin_min']:g} min for home verify and teardown; "
+            + ("OK" if b["ok"] else f"TOO SMALL (needs a reserve of at least "
+               f"{FINAL_COPY_MIN_MINUTES} min and at least the upload allowance)")
+            + ". The worker stops at the rental end whatever is copying: "
+            "the stage timeout, the validity cap and the dead-man timer all sit at that hour")
+
+
 DEBUG_STAGE = "omnivoice_debug"

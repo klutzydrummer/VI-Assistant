@@ -124,7 +124,13 @@ checkpoint_format = "omnivoice"
 expect_epochs = 4
 min_home_gb = 50
 home_gate_reserve_gb = 27
-max_upload_minutes = 30
+# F2 (task21): the last checkpoint is 7.38 GB and its copy home measured 27-41 min (2.5-4.5 MB/s),
+# so the upload allowance is 45 min, not 30. final_copy_reserve_minutes is the tail of the
+# rental kept free for that copy plus home verify and teardown: training must be done by
+# max_hours - 60 min. jobs/paid_run.py --plan prints the budget; voicetune-fresh.sh eta_check
+# warns (and pushes) when the pace would end later than that.
+max_upload_minutes = 45
+final_copy_reserve_minutes = 60
 min_vram_gb = 23.5
 # Worker gates run in worker-preflight.sh before anything is uploaded. Disk is GiB, 100 like
 # check_and_gate; RAM is GiB (the 30 GB offer filter is 30000 MB = 28.6 GiB); CUDA is the
