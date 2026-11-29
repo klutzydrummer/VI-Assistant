@@ -398,6 +398,111 @@ backlog_check() {
   fi
 }
 
+# kill_tree PID: TERM a process and all its descendants (worker-return.sh -> rsync -> ssh), the
+# children first so none is re-parented before it is reached.
+kill_tree() {
+  local p=$1 c kids
+  kids=$(pgrep -P "$p" 2>/dev/null || ps -o pid= --ppid "$p" 2>/dev/null || true)
+  for c in $kids; do kill_tree "$c"; done
+  kill "$p" 2>/dev/null || true
+}
+
+# Background push (F3). A full push takes 30-41 min; run in the watchdog loop it blocked the NaN /
+# collapse abort check and eta_check for that long. The watchdog now starts the push in the
+# background and keeps checking. At most one push is in flight, and publish_sync (which can
+# remove or replace a published checkpoint) and the pruning below only run while none is, so the
+# order is the old one: sync, push, then the next sync. push_pid is the in-flight subshell.
+push_pid=
+push_running() {
+  [ -n "$push_pid" ] && kill -0 "$push_pid" 2>/dev/null
+}
+push_reap() {
+  if [ -n "$push_pid" ] && ! kill -0 "$push_pid" 2>/dev/null; then
+    wait "$push_pid" 2>/dev/null || true
+    push_pid=
+  fi
+  return 0
+}
+# push_bg: if no push is in flight, prune, sync the publish dir and start the next push. 8>&-
+# keeps the push lock with the supervisor alone.
+push_bg() {
+  push_reap
+  if push_running; then return 0; fi
+  prune_checkpoints
+  publish_sync "$run" "$publish"
+  ( push_publish "$publish" || echo "voicetune-fresh: publish push failed; will retry" >&2 ) 8>&- &
+  push_pid=$!
+}
+# push_wait: let the in-flight push finish (a run that ended normally).
+push_wait() {
+  [ -z "$push_pid" ] || wait "$push_pid" 2>/dev/null || true
+  push_pid=
+  return 0
+}
+# push_stop: kill the in-flight push and its rsync (an abort, or this script exiting).
+push_stop() {
+  if [ -n "$push_pid" ]; then
+    kill_tree "$push_pid"
+    wait "$push_pid" 2>/dev/null || true
+  fi
+  push_pid=
+  return 0
+}
+
+# prune_checkpoints (F1): train_ft.py keeps every checkpoint (keep_last_n_checkpoints=-1, so
+# it never deletes one home has not verified): about 10 x 7.4 GB against a 100 GiB disk. Keep the
+# newest VI_KEEP_CHECKPOINTS (default 3) finished checkpoints, and delete an older one from
+# run/ and publish/ ONLY when home acked it ($work/acked/<name>). Never an un-acked one, one
+# with a pending repair request, or a step in VI_KEEP_EXEMPT (default "1000 2500": the listening
+# sets are built from those at the end of the run). Only called with no push in flight.
+prune_checkpoints() {
+  local keep=${VI_KEEP_CHECKPOINTS:-3} exempt=" ${VI_KEEP_EXEMPT-1000 2500} " c n i name
+  local steps=()
+  [ -d "$run" ] || return 0
+  for c in "$run"/checkpoint-*; do
+    [ -f "$c/SHA256SUMS" ] || continue
+    n=${c##*/checkpoint-}
+    case $n in ''|*[!0-9]*) continue ;; esac
+    steps+=("$n")
+  done
+  [ "${#steps[@]}" -gt "$keep" ] || return 0
+  mapfile -t steps < <(printf '%s\n' "${steps[@]}" | sort -rn)
+  for ((i = keep; i < ${#steps[@]}; i++)); do
+    n=${steps[i]}
+    name=checkpoint-$n
+    case $exempt in *" $n "*) continue ;; esac
+    [ -e "$work/acked/$name" ] || continue
+    [ ! -e "$work/repush/$name" ] || continue
+    rm -rf "$run/$name" "$publish/$name"
+    rm -f "$work/pushed/$name" "$work/wpushed/$name"
+    echo "voicetune-fresh: pruned $name from the worker (home acked it; newest $keep kept)" >&2
+  done
+}
+
+# disk_check (F1): free space against the checkpoint size. Warn (once) under 3 x the largest
+# checkpoint; return 1 (the caller aborts with reason "worker disk low") under
+# VI_DISK_ABORT_X (default 1.5) x it, too little to write the next save. VI_FREE_GB overrides the
+# measured free space.
+disk_check() {
+  local c s size=0 free
+  for c in "$run"/checkpoint-*; do
+    [ -f "$c/SHA256SUMS" ] || continue
+    s=$(du -sbL "$c" | cut -f1)
+    [ "$s" -le "$size" ] || size=$s
+  done
+  [ "$size" -gt 0 ] || return 0
+  free=${VI_FREE_GB:-$(df -P -k "$work" | awk 'NR==2 {printf "%.1f", $4 / 1048576}')}
+  if awk -v f="$free" -v s="$size" -v x="${VI_DISK_ABORT_X:-1.5}" 'BEGIN {exit !(f * 1073741824 < x * s)}'; then
+    echo "voicetune-fresh: worker disk low: $free GB free, a checkpoint is $size bytes" >&2
+    return 1
+  fi
+  if awk -v f="$free" -v s="$size" 'BEGIN {exit !(f * 1073741824 < 3 * s)}' && [ ! -e "$work/disk.warned" ]; then
+    : >"$work/disk.warned"
+    echo "voicetune-fresh: WARNING: $free GB free is under 3 x the checkpoint size ($size bytes)" >&2
+  fi
+  return 0
+}
+
 push_loop() {
   local c name n rp pending
   while :; do
@@ -772,8 +877,7 @@ eta_check() {
   [ -n "$out" ] || return 0
   : >"$work/eta.warned"
   echo "voicetune-fresh: projected ${out%% *} h > ${out##* } h left" >&2
-  publish_sync "$run" "$publish"
-  push_publish "$publish" || echo "voicetune-fresh: publish push failed; will retry" >&2
+  push_bg
 }
 
 # rehearse_kill_resume: the real-GPU kill/resume proof. A 20-step run saving every 10 steps is
@@ -958,19 +1062,20 @@ train() {
   # so that pid is not this script's trainer to kill.
   dying=0
   trap 'dying=1; exit 143' HUP TERM
-  trap '[ "$dying" = 1 ] || [ "${rc:-0}" -eq 75 ] || kill "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null || true' EXIT
+  trap 'push_stop; [ "$dying" = 1 ] || [ "${rc:-0}" -eq 75 ] || kill "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null || true' EXIT
 
   # Watchdog: push each finished checkpoint home as it appears, and stop the run on the abort
   # rules (NaN loss; collapse guard fired in the latest attempt).
   reason=""
   local step
   while [ ! -s "$rc_file" ]; do
-    publish_sync "$run" "$publish"
-    # A loop push failure must not orphan the running train, so it is non-fatal
-    # here; the final push below is the one that decides success.
-    push_publish "$publish" || echo "voicetune-fresh: publish push failed; will retry" >&2
+    # The push runs in the background (F3), so the abort checks below are never held up by a
+    # 30-40 min push. A loop push failure must not orphan the running train, so it is
+    # non-fatal; the final push below is the one that decides success.
+    push_bg
     reason=$(abort_reason "$run/style_metrics.jsonl" "$run/collapse_guard.jsonl" "$run/ft_config.json")
     [ -n "$reason" ] || backlog_check || reason="push backlog"
+    [ -n "$reason" ] || disk_check || reason="worker disk low"
     if [ -z "$reason" ]; then
       step=$(python3 -c '
 import json, sys
@@ -990,6 +1095,7 @@ print(last)' "$run/style_metrics.jsonl" 2>/dev/null || echo 0)
       # aborted run.
       python3 -c 'import json, sys; print(json.dumps({"reason": sys.argv[1]}))' "$reason" >"$run/abort.json"
       kill "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null || true
+      push_stop
       break
     fi
     sleep "${VI_WATCH_SECONDS:-15}"
@@ -999,6 +1105,7 @@ print(last)' "$run/style_metrics.jsonl" 2>/dev/null || echo 0)
   wait "$wj_pid"
   rc=$?
   set -e
+  push_wait  # a normal end lets the push in flight finish; an abort already stopped it
   trap - EXIT HUP TERM
   publish_sync "$run" "$publish"
   push_final "$publish"  # push what exists (the final checkpoints, or the ones before an abort)

@@ -68,6 +68,8 @@ ALLOWLIST = [
     ("jobs/voicetune-fresh.sh", r'rm -f "\$work/pushed/checkpoint-\$n"', "the worker job dir's pushed marker for a checkpoint the trainer replaced"),
     ("jobs/voicetune-fresh.sh", r'rm -f "\$work/repush/\$1"', "the worker job dir's repush marker and fail counter"),
     ("jobs/voicetune-fresh.sh", r'rm -f "\$rp" "\$f"', "the worker job dir's repush marker and fail counter"),
+    ("jobs/voicetune-fresh.sh", r'rm -rf "\$run/\$name" "\$publish/\$name"', "prune_checkpoints: a checkpoint dir in this run's own run/publish dirs, only after home acked it and only when older than the newest three"),
+    ("jobs/voicetune-fresh.sh", r'rm -f "\$work/pushed/\$name" "\$work/wpushed/\$name"', "the pushed markers of a checkpoint prune_checkpoints just removed"),
     ("jobs/voicetune-fresh.sh", r'rm -f "\$work/push\.pid"', "the worker job dir's push-loop pid file"),
     ("jobs/debug_slice.py", r"shutil\.rmtree\(dst\)", "the debug slice folder under home's cache, only when it holds the .debug-slice marker this script writes"),
     ("jobs/run_tests.py", r"shutil\.rmtree\(logdir\)", "the mkdtemp log dir this test run created, only when every test passed"),
