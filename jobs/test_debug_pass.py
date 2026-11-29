@@ -164,7 +164,8 @@ min_cpu_cores = 1
 class DebugBase(tp.Base):
     def setUp(self):
         super().setUp()
-        self.stub.write_text(debug_stub())
+        self.stub.write_text(debug_stub().replace(
+            "@WORKER_ONSTART@", str(tp.JOBS / "worker-onstart.sh")))
         self.stages_path = self.tmp / "stages.toml"
         self.stages_path.write_text(STAGES_TOML)
         self.env.update(VI_MIN_MODEL_BYTES="1", VI_MIN_OPTIMIZER_BYTES="1")
