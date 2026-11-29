@@ -76,5 +76,5 @@ install anything globally. Run them from the repo root.
         -p 'python3.withPackages (p: [p.numpy p.scipy p.scikit-learn p.soundfile])' \
         --run 'python3 jobs/run_tests.py'
 
-  `jobs/ci_shards.py` also needs this nix-shell python, not the system `python3`. Run suites that
+  `.github/ci_shards.py` also needs this nix-shell python, not the system `python3`. Run suites that
   take over 600 seconds detached, with a log under `~/.cache`.
