@@ -44,6 +44,15 @@ STUB = textwrap.dedent('''\
         print(OLD_USAGE if sc.get("old_usage") else NEW_USAGE, file=sys.stderr); sys.exit(2)
     if sc.get("old_binary") and args[:2] == ["cloud", "down"] and "--verify" in args:
         log("down", args[2:]); print(OLD_USAGE, file=sys.stderr); sys.exit(2)
+    if args == ["cloud", "onstart-hash"]:
+        # the fingerprint of the embedded worker script (FNV-1a 64), as the real vi prints it
+        if sc.get("no_onstart_hash"):
+            print(OLD_USAGE, file=sys.stderr); sys.exit(2)
+        h = 0xcbf29ce484222325
+        for b in Path("@WORKER_ONSTART@").read_bytes():
+            h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+        if sc.get("stale_onstart"): h ^= 1
+        print(f"onstart-hash {h:016x}"); sys.exit(0)
     cfg = os.environ.get("VI_CLOUD_CONFIG")
     cfgtext = Path(cfg).read_text() if cfg else ""
     if args[:2] == ["cloud", "offers"]:
@@ -362,7 +371,7 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="paid-run-test."))
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.tmp)]))
         self.stub = self.tmp / "vi"
-        self.stub.write_text(STUB)
+        self.stub.write_text(STUB.replace("@WORKER_ONSTART@", str(JOBS.parent / "jobs" / "worker-onstart.sh")))
         self.stub.chmod(0o755)
         self.sd = self.tmp / "stub"
         self.sd.mkdir()
@@ -922,6 +931,22 @@ class Flow(Base):
         self.assertEqual(self.ups(), [])
         self.assertEqual(self.downs(), [])
         self.assertFalse((self.sd / "state.json").exists(), "the stub was never asked to rent")
+
+    def test_startup_guard_refuses_stale_watchdog_binary(self):
+        self.scenario([dict(train="fail", spent=0.1)], stale_onstart=True)
+        rc = self.run_orch()
+        self.assertNotEqual(rc, 0, self.out)
+        self.assertIn("worker boot script", self.out)
+        self.assertIn("rebuild vi: cargo build --release -p vi", self.out)
+        self.assertEqual(self.ups(), [])
+
+    def test_startup_guard_refuses_binary_without_onstart_hash(self):
+        self.scenario([dict(train="fail", spent=0.1)], no_onstart_hash=True)
+        rc = self.run_orch()
+        self.assertNotEqual(rc, 0, self.out)
+        self.assertIn("no `cloud onstart-hash` command", self.out)
+        self.assertIn("rebuild vi: cargo build --release -p vi", self.out)
+        self.assertEqual(self.ups(), [])
 
 
 def load_paid_run():

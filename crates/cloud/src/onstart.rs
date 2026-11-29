@@ -16,6 +16,18 @@ const ONSTART_BUDGET_CHARS: usize = 3500;
 const _: () = assert!(TEMPLATE.len() < ONSTART_BUDGET_CHARS);
 const _: () = assert!(ONSTART_BUDGET_CHARS < VAST_ONSTART_MAX_CHARS);
 
+/// A short fingerprint (FNV-1a 64, 16 hex digits) of the embedded, unrendered
+/// template. `vi cloud onstart-hash` prints it so paid-run can tell a `vi` built
+/// before a watchdog fix from the repo's `jobs/worker-onstart.sh`.
+pub fn template_hash() -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in TEMPLATE.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 pub fn render(cfg: &Config) -> String {
     TEMPLATE
         .replace("@IDLE_MINUTES@", &cfg.idle_minutes.to_string())
@@ -25,6 +37,22 @@ pub fn render(cfg: &Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_watchdog_counts_alive_files_and_stage_pid_as_live() {
+        // Regression: a watchdog without these idle-released a rental mid-push.
+        let script = render(&Config::default());
+        assert!(script.contains("*.alive"), "{script}");
+        assert!(script.contains("stage.pid"), "{script}");
+    }
+
+    #[test]
+    fn template_hash_is_stable_hex() {
+        let h = template_hash();
+        assert_eq!(h.len(), 16);
+        assert!(h.bytes().all(|b| b.is_ascii_hexdigit()), "{h}");
+        assert_eq!(h, template_hash());
+    }
 
     #[test]
     fn fills_every_placeholder() {

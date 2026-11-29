@@ -13,6 +13,7 @@ from collections import deque
 from pathlib import Path
 
 from paidrun.common import (
+    REPO,
     EXIT, Interrupted, Stop, StopRequested, Tee, clock, nap, proc_start, resolve_vi_bin, rfc3339,
     say, state_root, stop_path, timeout_scale,
 )
@@ -40,6 +41,15 @@ from paidrun.validity import (
 )
 from paidrun.rental import RentalMixin
 from paidrun.debug import DebugMixin
+
+
+def onstart_hash(path):
+    """FNV-1a 64 of the file, 16 hex digits: the same fingerprint `vi cloud onstart-hash` prints
+    (crates/cloud/src/onstart.rs template_hash)."""
+    h = 0xcbf29ce484222325
+    for b in Path(path).read_bytes():
+        h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
 
 
 class PumpError(str):
@@ -514,6 +524,33 @@ class PaidRun(RentalMixin, DebugMixin, ReleaseMixin):
         if missing:
             return (f"the vi binary {self.vi} is too old: its usage lacks "
                     f"{' and '.join(missing)}; rebuild vi: cargo build --release -p vi.")
+        return self.check_onstart_hash()
+
+    def check_onstart_hash(self):
+        """The `vi` binary embeds jobs/worker-onstart.sh (the worker watchdog) at build time. A
+        binary built before a watchdog fix rents workers that release themselves mid-push (dbg11).
+        Ask it for the fingerprint of what it embeds (`vi cloud onstart-hash`) and compare with
+        the repo file. A binary without that subcommand is too old, so it fails the same way."""
+        rebuild = "rebuild vi: cargo build --release -p vi."
+        try:
+            want = onstart_hash(REPO / "jobs" / "worker-onstart.sh")
+        except OSError as e:
+            return f"the repo's jobs/worker-onstart.sh could not be read ({e!r}); {rebuild}"
+        try:
+            r = subprocess.run([self.vi, "cloud", "onstart-hash"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=30,
+                               stdin=subprocess.DEVNULL, env=self.env(), cwd=self.a.repo)
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"the vi binary {self.vi} could not be probed ({e!r}); {rebuild}"
+        m = re.search(r"^onstart-hash ([0-9a-f]{16})\s*$", r.stdout, re.M)
+        if r.returncode != 0 or not m:
+            return (f"the vi binary {self.vi} is stale: it has no `cloud onstart-hash` command, so "
+                    "it was built before the worker watchdog fixes and could release a rental "
+                    f"in the middle of a checkpoint push; {rebuild}")
+        if m.group(1) != want:
+            return (f"the vi binary {self.vi} is stale: the worker boot script built into it "
+                    f"({m.group(1)}) differs from jobs/worker-onstart.sh ({want}), so its "
+                    f"watchdog is out of date and could release a rental mid-push; {rebuild}")
         return None
 
     def worker_present(self):
