@@ -21,6 +21,11 @@ fn open() -> Result<Cloud<HttpVast, SystemHost>, cloud::Error> {
 }
 
 pub fn run(args: &[&str], force: bool, cap: Option<&str>, until: Option<&str>) -> ExitCode {
+    // Needs no config or Vast key: paid-run asks it before anything else.
+    if let ["onstart-hash"] = args {
+        println!("onstart-hash {}", cloud::onstart::template_hash());
+        return ExitCode::SUCCESS;
+    }
     let c = match open() {
         Ok(c) => c,
         Err(e) => return fail(e),

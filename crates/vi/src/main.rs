@@ -46,6 +46,7 @@ pub(crate) const USAGE: &str = "usage:
   vi cloud reap
   vi cloud ssh [command]
   vi cloud env | touch
+  vi cloud onstart-hash   (fingerprint of the worker boot script this binary embeds)
   vi vectors <fetch|preflight|capture|fit|build|check|layers|selftest> ... (vi vectors help lists them)";
 
 fn main() -> ExitCode {

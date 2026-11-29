@@ -23,6 +23,8 @@ struct Rig {
     sshd: PathBuf,
     kids: PathBuf,
     config: Config,
+    /// Render this template instead of the repo's (the pre-39ce4a9 watchdog).
+    template: Option<&'static str>,
 }
 
 impl Rig {
@@ -57,6 +59,7 @@ impl Rig {
             log: dir.path().join("watchdog.log"),
             root,
             config,
+            template: None,
             _dir: dir,
         };
         fs::write(rig.root.join(".active"), "").unwrap();
@@ -88,7 +91,12 @@ impl Rig {
     }
 
     fn run_as(&self, ms: u64, over_ssh: bool, env: &[(&str, &str)]) -> String {
-        let rendered = onstart::render(&self.config);
+        let rendered = match self.template {
+            Some(t) => t
+                .replace("@IDLE_MINUTES@", &self.config.idle_minutes.to_string())
+                .replace("@MAX_MINUTES@", &self.config.max_minutes().to_string()),
+            None => onstart::render(&self.config),
+        };
         let body = rendered
             .split_once("cat >/root/vi-watchdog.sh <<'EOF'\n")
             .expect("the watchdog heredoc")
@@ -423,6 +431,46 @@ fn checkpoint_push_longer_than_idle_stays_live() {
     fs::write(job.join("push.pid"), "1").unwrap();
     fs::write(job.join("push.alive"), "").unwrap();
     assert_eq!(methods(&rig.run(400)), Vec::<&str>::new());
+}
+
+/// The watchdog as shipped before commit 39ce4a9: it ignores `*.alive` and `stage.pid`.
+const OLD_TEMPLATE: &str = include_str!("fixtures/worker-onstart-before-39ce4a9.sh");
+
+/// A push in flight: the job's files are old, but `push.alive` is touched. Returns what the
+/// watchdog did with `template` (None = this repo's script).
+fn push_in_flight(template: Option<&'static str>) -> Vec<String> {
+    let mut rig = Rig::new(liveness_config());
+    rig.template = template;
+    let job = idle_job(&rig);
+    fs::write(job.join("push.pid"), "1").unwrap();
+    let alive = job.join("push.alive");
+    // No ssh session; keep touching push.alive the way the push loop does.
+    fs::write(&alive, "").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let toucher = {
+        let (alive, stop) = (alive.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                set_mtime(&alive, now());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+    };
+    let calls = methods(&rig.run(600)).iter().map(|m| m.to_string()).collect();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    toucher.join().unwrap();
+    calls
+}
+
+#[test]
+fn current_watchdog_never_releases_during_a_push() {
+    assert_eq!(push_in_flight(None), Vec::<String>::new());
+}
+
+#[test]
+fn old_watchdog_released_the_rental_mid_push() {
+    // The dbg11 bug, kept as a fixture: a `vi` built before 39ce4a9 embeds this script.
+    assert_eq!(push_in_flight(Some(OLD_TEMPLATE)), vec!["DELETE"]);
 }
 
 #[test]
