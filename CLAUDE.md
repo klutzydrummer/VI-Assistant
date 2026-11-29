@@ -46,35 +46,39 @@ them, though updating them stays allowed when a future task explicitly scopes it
 - Confirm odd approvals before acting. Report failed, skipped, or uncertain steps faithfully.
 
 ## Tooling
-These commands are checked to work at home. Use them as written; do not hunt for other tools or
-install anything globally. Run them from the repo root.
-- **Rust.** `cargo`, `rustc`, `rustfmt` and `clippy` are not on the home PATH. Wrap each command in
-  `nix-shell`, and set `CARGO_TARGET_DIR` outside the repo:
+These commands are checked to work. Use them as written; do not hunt for other tools or install
+anything globally. Run them from the repo root. The pinned `shell.nix` provides Rust, clippy,
+rustfmt, cmake, make, the bindgen setup, and a Python with numpy, scipy, scikit-learn and soundfile.
+- **Home, Rust.** `cargo`, `rustc`, `rustfmt` and `clippy` are not on the home PATH. Run them inside
+  `shell.nix`, with `CARGO_TARGET_DIR` outside the repo:
 
       export CARGO_TARGET_DIR=~/.cache/mm-tmp/<task>/target
-      nice -n 19 nix-shell -p cargo rustc rustfmt clippy gcc pkg-config openssl cmake clang llvmPackages.libclang --run 'export LIBCLANG_PATH=$(dirname $(find $(nix-build --no-out-link "<nixpkgs>" -A llvmPackages.libclang.lib) -name "libclang.so*" | head -1)); cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace'
+      nice -n 19 nix-shell shell.nix --run 'cargo fmt --all --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace'
 
   A cold clippy run takes about 5 minutes. For a Vulkan build, use the recipe in the README.
-- **Python tests.** System `python3` has no numpy, scipy, scikit-learn or soundfile (the list in
-  `jobs/requirements-home.txt`), so the suite shows false import failures without this:
+- **Home, Python tests.** System `python3` lacks the packages in `jobs/requirements-home.txt`, so the
+  suite shows false import failures outside the shell:
 
-      nice -n 19 nix-shell -p 'python3.withPackages (p: [p.numpy p.scipy p.scikit-learn p.soundfile])' --run 'python3 -m unittest discover -s jobs'
+      nice -n 19 nix-shell shell.nix --run 'python3 jobs/run_tests.py'
 
-  `python3 jobs/run_tests.py` is the faster parallel version, run inside the same shell.
+  `.github/ci_shards.py` also needs the shell.nix python, for example
+  `nix-shell shell.nix --run 'python3 .github/ci_shards.py'`.
+- **Sandbox guest.** The guest is offline and has no nix, so `nix-shell` does not work there. The
+  host (the middle manager, not the guest) builds the toolchain from origin/main with one command:
+
+      studio-toolchain realise ~/Projects/VI-Assistant vi
+
+  In the guest, load it and run the same commands, with `CARGO_TARGET_DIR` under the worktree or
+  `~/.cache`:
+
+      source ~/.cache/orch/toolchains/vi/current/env.sh
+      python3 jobs/run_tests.py
+
+  The toolchains directory is read-only in the guest. After a `shell.nix` change lands on main, the
+  middle manager re-runs `realise`. Known sandbox-only failures: the two `test_rehearsal_push` tests
+  (the free-space guard needs 20 GB and the guest tmp has about 3.3 GB).
 - **Not needed:** ffmpeg, sox and shellcheck. A pydub warning about ffmpeg is harmless, and the
   worker installs sox itself.
-- **Missing tool?** Tell your parent agent or middle manager, who files a host-change request.
-  Do not work around it.
-- **Sandbox guest image (interim recipe).** The guest has `cargo`, `rustc` and `python3` but no
-  numpy, `rustfmt` or `clippy` on PATH. Until the guest image gains cmake and libclang (host change
-  pending), use `nix-shell` with the guest's nixpkgs. This covers the Python tests and fmt/clippy of
-  crates that do not need llama.cpp:
-
-      export NIX_PATH=nixpkgs=$(jq -r '.flakes[]|select(.from.id=="nixpkgs")|.to.path' /etc/nix/registry.json)
-      export XDG_CACHE_HOME=/tmp/$USER-xdg   # use ~/.cache/<task> for anything long-lived
-      nice -n 19 nix-shell --extra-experimental-features 'nix-command flakes' \
-        -p 'python3.withPackages (p: [p.numpy p.scipy p.scikit-learn p.soundfile])' \
-        --run 'python3 jobs/run_tests.py'
-
-  `.github/ci_shards.py` also needs this nix-shell python, not the system `python3`. Run suites that
-  take over 600 seconds detached, with a log under `~/.cache`.
+- **Missing tool?** Add it to `shell.nix` in a normal PR and ask the middle manager to re-run
+  `realise`. No `/etc/nixos` edit. Do not work around it.
+- Run suites that take over 600 seconds detached, with a log under `~/.cache`.
