@@ -456,7 +456,10 @@ fn push_in_flight(template: Option<&'static str>) -> Vec<String> {
             }
         })
     };
-    let calls = methods(&rig.run(600)).iter().map(|m| m.to_string()).collect();
+    let calls = methods(&rig.run(600))
+        .iter()
+        .map(|m| m.to_string())
+        .collect();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     toucher.join().unwrap();
     calls
