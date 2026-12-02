@@ -1194,10 +1194,13 @@ impl<V: Vast, H: Host> Cloud<V, H> {
         })
     }
 
-    /// Shell assignments `jobs/on-worker.sh` evals to reach the worker.
+    /// Shell assignments callers eval to reach the worker.
+    /// Strictly read-only: reads `cloud.json` without updating `last_used`
+    /// (call `vi cloud touch` or `vi cloud up` to refresh the idle timer).
     pub fn env(&self) -> Result<String> {
         let t = self
-            .touch()?
+            .state
+            .load()?
             .ok_or_else(|| Error::Worker("no worker is rented; run `vi cloud up` first".into()))?;
         let ep = t.endpoint.as_ref().ok_or_else(|| {
             Error::Worker(format!(
@@ -2550,5 +2553,29 @@ mod tests {
         assert!(c.state.load().unwrap().is_none());
         // Unverified destroy preserves the prior deadman record until verified down.
         assert!(deadman::load(&c.state, 100).unwrap().is_some());
+    }
+
+    #[test]
+    fn env_is_read_only_and_does_not_modify_last_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let vast = one_offer_running();
+        let host = FakeHost {
+            now: Cell::new(1000),
+            ..FakeHost::default()
+        };
+        let c = cloud(&vast, &host, dir.path());
+        c.up(None, CAP, UNTIL, |_, _| true).unwrap();
+        let state_path = dir.path().join("cloud.json");
+        let before = std::fs::read(&state_path).unwrap();
+
+        host.now.set(2000);
+        let vars = c.env().unwrap();
+        assert!(vars.contains("VI_WORKER_ID='100'"));
+        assert!(vars.contains("VI_WORKER_HOST='ssh1.vast.ai'"));
+        assert!(vars.contains("VI_WORKER_PORT='2100'"));
+        assert!(vars.contains("VI_WORKER_KNOWN_HOSTS='"));
+        assert_eq!(c.state.load().unwrap().unwrap().last_used, 1000);
+        assert_eq!(std::fs::read(&state_path).unwrap(), before);
+        assert!(!dir.path().join("cloud.json.tmp").exists());
     }
 }
