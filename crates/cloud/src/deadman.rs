@@ -69,10 +69,13 @@ pub struct Record {
 }
 
 /// The hard cap for an instance rented at `start`: the earliest of the
-/// approval deadline, `max_hours` later, and the moment `cap` dollars run out
-/// at `dph` dollars per hour.
+/// approval deadline, `max_hours` later (`0.0` disables only this term), and
+/// the moment `cap` dollars run out at `dph` dollars per hour.
 pub fn cap_at(start: u64, until: u64, max_hours: f64, cap: f64, dph: f64) -> u64 {
-    let mut at = until.min(start.saturating_add(secs(max_hours * 3600.0)));
+    let mut at = until;
+    if max_hours != 0.0 {
+        at = at.min(start.saturating_add(secs(max_hours * 3600.0)));
+    }
     if dph > 0.0 {
         at = at.min(start.saturating_add(secs(cap / dph * 3600.0)));
     }
@@ -539,6 +542,13 @@ mod tests {
         // a zero price ignores the dollar term; NaN counts as no time at all
         assert_eq!(cap_at(1000, 1_000_000, 1.0, 10.0, 0.0), 1000 + 3600);
         assert_eq!(cap_at(1000, 1_000_000, f64::NAN, 10.0, 0.2), 1000);
+    }
+
+    #[test]
+    fn zero_max_hours_disables_wall_cap_only() {
+        assert_eq!(cap_at(1000, 1_000_000, 0.0, 1.0, 0.2), 1000 + 18000);
+        assert_eq!(cap_at(1000, 2000, 0.0, 10.0, 0.2), 2000);
+        assert_eq!(cap_at(1000, 1_000_000, -1.0, 10.0, 0.2), 1000);
     }
 
     #[test]

@@ -506,22 +506,7 @@ impl<V: Vast, H: Host> Cloud<V, H> {
         // The dead-man timer (L2) is armed before anything else can go wrong,
         // so a crash, kill or hang from here on still destroys the instance.
         let cap_at = deadman::cap_at(now, until, self.cfg.max_hours, cap, t.dph);
-        if let Err(e) = self.arm_deadman(id, now, cap_at) {
-            self.host.log(&format!(
-                "ALERT: could not arm the dead-man timer for instance {id} ({e}); destroying it"
-            ));
-            let gone = self.vast.destroy(id).and_then(|()| self.state.clear(id));
-            return Err(Error::Worker(match gone {
-                Ok(()) => format!(
-                    "could not arm the dead-man timer ({e}); instance {id} was destroyed \
-                     (run `vi cloud down --force --verify {id}` to confirm)"
-                ),
-                Err(d) => format!(
-                    "could not arm the dead-man timer ({e}) and destroying instance {id} \
-                     failed ({d}); run `vi cloud down --force --verify {id}` now"
-                ),
-            }));
-        }
+        self.arm_deadman_or_destroy(id, now, cap_at)?;
         self.host
             .log(&format!("rented instance {id}; waiting for it to boot"));
         match self.wait(t) {
@@ -537,6 +522,26 @@ impl<V: Vast, H: Host> Cloud<V, H> {
                 Err(e)
             }
         }
+    }
+
+    /// Arms the L2 dead-man timer or destroys the instance immediately if arming fails.
+    fn arm_deadman_or_destroy(&self, id: u64, start: u64, cap_at: u64) -> Result<deadman::Record> {
+        self.arm_deadman(id, start, cap_at).map_err(|e| {
+            self.host.log(&format!(
+                "ALERT: could not arm the dead-man timer for instance {id} ({e}); destroying it"
+            ));
+            let gone = self.vast.destroy(id).and_then(|()| self.state.clear(id));
+            Error::Worker(match gone {
+                Ok(()) => format!(
+                    "could not arm the dead-man timer ({e}); instance {id} was destroyed \
+                     (run `vi cloud down --force --verify {id}` to confirm)"
+                ),
+                Err(d) => format!(
+                    "could not arm the dead-man timer ({e}) and destroying instance {id} \
+                     failed ({d}); run `vi cloud down --force --verify {id}` now"
+                ),
+            })
+        })
     }
 
     /// Arms (or confirms) the dead-man timer for `id`; it runs this same `vi`
@@ -674,7 +679,18 @@ impl<V: Vast, H: Host> Cloud<V, H> {
                 "credit ${credit:.2} is below the ${cap:.2} cap"
             )));
         }
+        // Refuse before starting if the dead-man timer cannot be armed or cap already elapsed.
+        deadman::preflight(&self.host)?;
+        let cap_at = deadman::cap_at(t.created, until, self.cfg.max_hours, cap, dph);
+        if cap_at <= self.host.now() {
+            return Err(Error::Worker(format!(
+                "hard cap already reached for worker {} (cap_at {cap_at}); run \
+                 `vi cloud down --force --verify {}` instead",
+                t.id, t.id
+            )));
+        }
         self.vast.start(t.id)?;
+        self.arm_deadman_or_destroy(t.id, t.created, cap_at)?;
         self.host.log(&format!(
             "asked Vast to start worker {} again; worst case ${worst:.2} at ${dph:.3}/hr",
             t.id
@@ -1286,6 +1302,7 @@ mod tests {
         boots: RefCell<Vec<&'static str>>,
         live: RefCell<Vec<Instance>>,
         created: RefCell<Vec<(u64, Value)>>,
+        started: RefCell<Vec<u64>>,
         destroyed: RefCell<Vec<u64>>,
         credit: Cell<f64>,
     }
@@ -1297,6 +1314,7 @@ mod tests {
                 boots: RefCell::new(Vec::new()),
                 live: RefCell::new(Vec::new()),
                 created: RefCell::new(Vec::new()),
+                started: RefCell::new(Vec::new()),
                 destroyed: RefCell::new(Vec::new()),
                 credit: Cell::new(12.0),
             }
@@ -1338,6 +1356,13 @@ mod tests {
         }
         fn credit(&self) -> Result<f64> {
             Ok(self.credit.get())
+        }
+        fn start(&self, id: u64) -> Result<()> {
+            self.started.borrow_mut().push(id);
+            if let Some(inst) = self.live.borrow_mut().iter_mut().find(|i| i.id == id) {
+                inst.actual_status = Some("running".into());
+            }
+            Ok(())
         }
     }
 
@@ -2443,5 +2468,87 @@ mod tests {
         assert_eq!(down.ids, vec![100, 8]);
         assert!(api.live.borrow().is_empty());
         assert!(c.state.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn start_arms_deadman_timer_on_restarted_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let vast = one_offer_running();
+        let host = FakeHost {
+            now: Cell::new(1000),
+            ..FakeHost::default()
+        };
+        let c = cloud(&vast, &host, dir.path());
+        c.up(None, CAP, UNTIL, |_, _| true).unwrap();
+        let cap_at = deadman::cap_at(1000, UNTIL, c.cfg.max_hours, CAP, 0.15);
+        // Simulate timer lost across a reboot while Vast stopped the worker.
+        host.timers.borrow_mut().clear();
+        host.now.set(2000);
+
+        let t = c.start(CAP, UNTIL).unwrap();
+        assert_eq!(t.id, 100);
+        assert_eq!(*vast.started.borrow(), vec![100]);
+        assert_eq!(host.timers.borrow().get("vi-deadman-100"), Some(&cap_at));
+        let rec = deadman::load(&c.state, 100).unwrap().unwrap();
+        assert_eq!((rec.start, rec.cap_at, rec.fire_at), (1000, cap_at, cap_at));
+    }
+
+    #[test]
+    fn start_refuses_before_starting_when_user_manager_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let vast = one_offer_running();
+        let host = FakeHost {
+            now: Cell::new(1000),
+            ..FakeHost::default()
+        };
+        let c = cloud(&vast, &host, dir.path());
+        c.up(None, CAP, UNTIL, |_, _| true).unwrap();
+        host.timer_down.set(true);
+
+        let err = c.start(CAP, UNTIL).unwrap_err();
+        assert!(err.to_string().contains("refusing to rent"), "{err}");
+        assert!(vast.started.borrow().is_empty());
+    }
+
+    #[test]
+    fn start_refuses_when_hard_cap_from_created_already_elapsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let vast = one_offer_running();
+        let host = FakeHost {
+            now: Cell::new(1000),
+            ..FakeHost::default()
+        };
+        let c = cloud(&vast, &host, dir.path());
+        c.up(None, CAP, UNTIL, |_, _| true).unwrap();
+        host.now.set(1000 + (c.cfg.max_hours * 3600.0) as u64);
+
+        let err = c.start(CAP, UNTIL).unwrap_err();
+        assert!(
+            err.to_string().contains("hard cap already reached"),
+            "{err}"
+        );
+        assert!(vast.started.borrow().is_empty());
+    }
+
+    #[test]
+    fn start_destroys_instance_when_arming_deadman_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let vast = one_offer_running();
+        let host = FakeHost {
+            now: Cell::new(1000),
+            ..FakeHost::default()
+        };
+        let c = cloud(&vast, &host, dir.path());
+        c.up(None, CAP, UNTIL, |_, _| true).unwrap();
+        host.timers.borrow_mut().clear();
+        host.arm_failures.set(1);
+
+        let err = c.start(CAP, UNTIL).unwrap_err();
+        assert!(err.to_string().contains("dead-man timer"), "{err}");
+        assert_eq!(*vast.started.borrow(), vec![100]);
+        assert_eq!(*vast.destroyed.borrow(), vec![100]);
+        assert!(c.state.load().unwrap().is_none());
+        // Unverified destroy preserves the prior deadman record until verified down.
+        assert!(deadman::load(&c.state, 100).unwrap().is_some());
     }
 }

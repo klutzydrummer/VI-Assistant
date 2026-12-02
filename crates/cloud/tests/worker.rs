@@ -3,10 +3,11 @@
 //! (R50). Nothing here touches the network or rents anything.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use cloud::worker::{newest_hostkey_batch, parse_keygen_line, Cloud, Host};
-use cloud::{Config, Endpoint, Instance, Offer, StateDir, Tracked, Vast};
+use cloud::{deadman, Config, Endpoint, Instance, Offer, StateDir, Tracked, Vast};
 use serde_json::Value;
 
 /// Enough for the default `max_hours` at the fake instance's price, and below
@@ -100,6 +101,7 @@ struct FakeHost {
     /// What `ssh-keygen -lf` reports for those lines.
     keygen: Vec<String>,
     logged: RefCell<Vec<String>>,
+    timers: RefCell<BTreeMap<String, u64>>,
 }
 
 impl FakeHost {
@@ -109,6 +111,7 @@ impl FakeHost {
             scan: scan.iter().map(|s| s.to_string()).collect(),
             keygen: keygen.iter().map(|s| s.to_string()).collect(),
             logged: RefCell::new(Vec::new()),
+            timers: RefCell::new(BTreeMap::new()),
         }
     }
 }
@@ -136,6 +139,25 @@ impl Host for &FakeHost {
 
     fn key_fingerprints(&self, _lines: &[String]) -> Vec<String> {
         self.keygen.clone()
+    }
+
+    fn timer_ready(&self) -> cloud::Result<()> {
+        Ok(())
+    }
+
+    fn timer_loaded(&self, unit: &str) -> cloud::Result<bool> {
+        Ok(self.timers.borrow().contains_key(unit))
+    }
+
+    fn timer_arm(&self, r: &deadman::Record) -> cloud::Result<()> {
+        deadman::systemd_run_args(r, self.now.get())?;
+        self.timers.borrow_mut().insert(r.unit.clone(), r.fire_at);
+        Ok(())
+    }
+
+    fn timer_stop(&self, unit: &str, _service: bool) -> cloud::Result<()> {
+        self.timers.borrow_mut().remove(unit);
+        Ok(())
     }
 }
 
@@ -239,6 +261,7 @@ fn start_puts_running() {
     assert_eq!(*vast.started.borrow(), vec![42]);
     assert!(vast.created.borrow().is_empty(), "start must not rent");
     assert!(vast.destroyed.borrow().is_empty(), "start must not destroy");
+    assert!(host.timers.borrow().contains_key("vi-deadman-42"));
     // The explicit start counts as use, and the endpoint comes from the API.
     assert_eq!(state.load().unwrap().unwrap().last_used, 5000);
     assert_eq!(t.endpoint.as_ref().unwrap().port, 41022);
